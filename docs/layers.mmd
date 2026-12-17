@@ -1,0 +1,5 @@
+flowchart TB
+P["Представление: presentation/app.py (Streamlit)"] --> A["Приложение: application/ forecast, simulation, evaluation, report, experiment, labels"]
+A --> M["Бизнес-логика: business/ entities, models, stock"]
+A --> D["Данные: data/ loader, demo"]
+D --> M

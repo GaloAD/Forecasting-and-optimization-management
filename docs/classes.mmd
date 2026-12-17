@@ -1,0 +1,30 @@
+classDiagram
+direction LR
+class Product
+class Sale
+class DataLoader { +load() +check() +prepare() +aggregate_weekly() +to_frame() +split() }
+class ForecastModel { <<interface>> +fit() +predict() }
+class MovingAverageForecast
+class LinearRegressionForecast
+class RandomForestForecast
+class ModelManager { +register() +create() }
+class ForecastService { +fit() +predict_weeks() +predict_windows() +predict_next_weeks() }
+class StockManager { +safety_stock() +decide() }
+class SimulationConfig
+class StockSimulation { +simulate() }
+class SimulationService { +run(products, forecasts) }
+class Evaluation { +accuracy() +stocks() }
+class ReportGenerator { +export() }
+Product *-- Sale
+DataLoader ..> Product
+ForecastModel <|.. MovingAverageForecast
+ForecastModel <|.. LinearRegressionForecast
+ForecastModel <|.. RandomForestForecast
+ModelManager ..> ForecastModel : создаёт
+ForecastService o-- ForecastModel : стратегия
+SimulationService *-- StockSimulation
+SimulationService ..> Product : demand_series()
+StockSimulation *-- StockManager
+StockSimulation --> SimulationConfig
+SimulationService ..> Evaluation : журнал
+ReportGenerator ..> Evaluation : результаты
