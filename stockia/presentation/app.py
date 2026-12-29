@@ -2,7 +2,7 @@
 Здесь нет бизнес-правил и алгоритмов: все вычисления выполняют сервисы слоя приложения."""
 import sys
 from pathlib import Path
-
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -10,18 +10,22 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from stockia.application.evaluation import Evaluation  # noqa: E402
-from stockia.application.experiment import (load_dataset, compare, recent_history,
-                                sales_by_product)
+from stockia.application.experiment import (load_dataset, compare, recent_history,sales_by_product)
 from stockia.application.labels import to_russian
 from stockia.application.forecast import ModelManager, ForecastService
 from stockia.application.simulation import SimulationConfig
 
-st.set_page_config(page_title="stockIA", layout="wide")
+st.set_page_config(page_title="Управление прогнозированием и оптимизация запасов", layout="wide")
+# Скрываем кнопку «Deploy» и меню с тремя точками (служебные элементы Streamlit).
+st.markdown(
+    "<style>[data-testid='stAppDeployButton'], [data-testid='stMainMenu'], #MainMenu "
+    "{display: none;}</style>",
+    unsafe_allow_html=True,
+)
 model_manager = ModelManager()
 
-st.sidebar.title("stockIA")
-section = st.sidebar.radio("Раздел", ["Панель управления", "Данные", "Прогноз",
-                                     "Запасы", "Симуляция", "Оценка и отчёты"])
+st.sidebar.title("Управление прогнозированием и оптимизация запасов")
+section = st.sidebar.radio("Раздел", ["Панель управления", "Данные", "Прогноз", "Запасы", "Симуляция", "Оценка и отчёты"])
 file = st.sidebar.file_uploader("Загрузить CSV (недельные или ежедневные данные)", type="csv")
 
 # Данные загружаются один раз; при смене файла результаты сбрасываются.
@@ -64,6 +68,37 @@ def yes_no(series):
     return series.map({True: "Да", False: "Нет"})
 
 
+def line_chart(data_frame):
+    """Линейный график: даты показываются как дд/мм/гггг, без времени."""
+    if isinstance(data_frame, pd.Series):
+        data_frame = data_frame.to_frame()
+    long = (data_frame.rename_axis("Дата").reset_index()
+            .melt(id_vars="Дата", var_name="Показатель", value_name="Значение"))
+    # Даты превращаем в текст дд/мм/гггг: так они без времени и на графике, и в таблице «Show data».
+    long["Дата"] = pd.to_datetime(long["Дата"]).dt.strftime("%d/%m/%Y")
+    chart = alt.Chart(long).mark_line().encode(
+        x=alt.X("Дата:O", sort=None, title="Дата",
+                axis=alt.Axis(labelAngle=0, labelOverlap="greedy")),
+        y=alt.Y("Значение:Q", title=None),
+        color=alt.Color("Показатель:N", title=None),
+        tooltip=["Дата:O", "Показатель:N",
+                 alt.Tooltip("Значение:Q", format=",.1f")],
+    )
+    st.altair_chart(chart, use_container_width=True)
+
+
+def bar_chart(series, y_title):
+    """Столбчатая диаграмма по методам с горизонтальными подписями."""
+    frame_bar = series.reset_index()
+    frame_bar.columns = ["Метод", y_title]
+    chart = alt.Chart(frame_bar).mark_bar().encode(
+        x=alt.X("Метод:N", sort=None, title=None,
+                axis=alt.Axis(labelAngle=0, labelLimit=0)),
+        y=alt.Y(f"{y_title}:Q", title=y_title),
+    )
+    st.altair_chart(chart, use_container_width=True)
+
+
 st.title(section)
 
 if section == "Панель управления":
@@ -72,7 +107,7 @@ if section == "Панель управления":
     b.metric("Недели", frame["date"].nunique())
     c.metric("Период", f"{frame['date'].min():%m/%Y} – {frame['date'].max():%m/%Y}")
     st.subheader("Общий недельный спрос")
-    st.line_chart(Evaluation.weekly_demand(frame).rename("Спрос").rename_axis("Дата"))
+    line_chart(Evaluation.weekly_demand(frame).rename("Спрос").rename_axis("Дата"))
     if result is not None:
         st.subheader("Точность прогнозов")
         st.dataframe(result.accuracy.round(2), hide_index=True)
@@ -92,10 +127,10 @@ elif section == "Данные":
         "duplicates": ("Дубликаты", "Один товар и одна дата повторяются: должно быть 0"),
     }
     st.dataframe(pd.DataFrame([{"Показатель": meaning[k][0], "Значение": v, "Пояснение": meaning[k][1]}
-                               for k, v in data.report.items()]), hide_index=True)
+                            for k, v in data.report.items()]), hide_index=True)
     chosen_items = st.multiselect("Товары", codes, default=codes[:3])
     if chosen_items:
-        st.line_chart(sales_by_product(frame, chosen_items).rename_axis(index="Дата", columns="Товар"))
+        line_chart(sales_by_product(frame, chosen_items).rename_axis(index="Дата", columns="Товар"))
         recent = st.slider("Недавняя история в таблице (число недель)", 8, 17, 13)
         view = recent_history(frame, chosen_items, recent).assign(
             date=lambda d: d["date"].dt.strftime("%d/%m/%Y"))
@@ -121,8 +156,10 @@ elif section == "Прогноз":
                 history = frame[frame["product"] == code].set_index("date")["quantity"].tail(26)
                 predicted = p[p["product"] == code].set_index("date")["forecast"]
                 st.subheader(code)
-                st.line_chart(pd.DataFrame({"Продажи": history, "Прогноз": predicted}).rename_axis("Дата"))
-                st.dataframe(pd.DataFrame({"Прогноз": predicted.round(1)}).rename_axis("Дата"))
+                line_chart(pd.DataFrame({"Продажи": history, "Прогноз": predicted}).rename_axis("Дата"))
+                table = pd.DataFrame({"Прогноз": predicted.round(1)})
+                table.index = pd.DatetimeIndex(table.index).strftime("%d/%m/%Y")
+                st.dataframe(table.rename_axis("Дата"))
         except ValueError as err:
             st.error(str(err))
 
@@ -143,8 +180,7 @@ elif section == "Симуляция":
     train_weeks_ui = b.slider("Недель обучения (идеально 4–8 месяцев)", 17, 35, 34)
     if st.button("Запустить симуляцию", type="primary") and methods:
         try:
-            config = SimulationConfig(lead_time, service, coverage, fixed, holding, order,
-                                             test_weeks=test, training_weeks=train_weeks_ui)
+            config = SimulationConfig(lead_time, service, coverage, fixed, holding, order, test_weeks=test, training_weeks=train_weeks_ui)
             with st.spinner("Обучение и симуляция..."):
                 st.session_state["result"] = compare(data.products, config, methods)
             st.success("Симуляция завершена.")
@@ -156,8 +192,9 @@ elif section == "Симуляция":
         method = st.selectbox("Метод для просмотра", result.stocks["Метод"])
         j = result.log
         j = j[(j["product"] == code) & (j["method"] == method)].copy()
-        st.line_chart(curve(j.set_index("date")[["ending_stock", "reorder_point", "demand"]]))
+        line_chart(curve(j.set_index("date")[["ending_stock", "reorder_point", "demand"]]))
         j["stockout_risk"] = yes_no(j["stockout_risk"])
+        j["date"] = pd.to_datetime(j["date"]).dt.strftime("%d/%m/%Y")
         st.dataframe(to_russian(j.drop(columns=["product", "method"])), hide_index=True)
 
 elif section == "Запасы":
@@ -177,17 +214,14 @@ else:
     st.subheader("Точность")
     st.dataframe(result.accuracy.round(3), hide_index=True)
     st.dataframe(result.by_horizon.round(3), hide_index=True)
-    st.bar_chart(result.accuracy.set_index("Метод")["WAPE (%)"])
+    bar_chart(result.accuracy.set_index("Метод")["WAPE (%)"], "WAPE (%)")
     st.subheader("Управление запасами")
     st.dataframe(result.stocks.round(2), hide_index=True)
     for column in ["Уровень сервиса (%)", "Общие затраты"]:
-        st.caption(column)
-        st.bar_chart(result.stocks.set_index("Метод")[column])
+        bar_chart(result.stocks.set_index("Метод")[column], column)
     st.subheader("Динамика спроса и запасов (сумма по всем товарам)")
     method = st.selectbox("Метод", result.stocks["Метод"])
     assert method is not None  # список методов не пуст
-    st.line_chart(curve(Evaluation.weekly_totals(result.log, method)))
-    for name, tbl in [("accuracy", result.accuracy), ("stocks", result.stocks),
-                       ("log", result.log), ("forecasts", result.forecasts)]:
-        st.download_button(f"Скачать {name}.csv", to_russian(tbl).to_csv(index=False).encode("utf-8-sig"),
-                           f"{name}.csv", "text/csv")
+    line_chart(curve(Evaluation.weekly_totals(result.log, method)))
+    for name, tbl in [("accuracy", result.accuracy), ("stocks", result.stocks), ("log", result.log), ("forecasts", result.forecasts)]:
+        st.download_button(f"Скачать {name}.csv", to_russian(tbl).to_csv(index=False).encode("utf-8-sig"), f"{name}.csv", "text/csv")
