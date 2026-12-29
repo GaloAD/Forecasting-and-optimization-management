@@ -25,7 +25,7 @@ class DataLoader:
         missing = [c for c in COLUMNS if c not in df.columns]
         if missing:
             raise ValueError(f"Отсутствуют обязательные столбцы: {', '.join(missing)}")
-        q = pd.to_numeric(df["quantity"], errors="coerce")
+        q = pd.Series(pd.to_numeric(df["quantity"], errors="coerce"))
         return {
             "rows": len(df),
             "products": df["product"].nunique(),
@@ -58,14 +58,14 @@ class DataLoader:
         d["event"] = d["event"].fillna(0).astype(int)
         d["week"] = d["date"] - pd.to_timedelta((d["date"].dt.weekday - start_day) % 7, unit="D")
         days_list = d.groupby("week")["date"].nunique()
-        d = d[d["week"].isin(days_list[days_list == 7].index)]
+        full_weeks = [week for week, n_days in days_list.items() if n_days == 7]
+        d = d[d["week"].isin(full_weeks)]
         if d.empty:
             raise ValueError("В данных нет ни одной полной недели (7 дней).")
         g = d.groupby(["product", "week"])
-        weekly = pd.DataFrame({"quantity": g["quantity"].sum(min_count=1),
-                              "price": g["price"].mean(),
-                              "event": g["event"].max()}).reset_index()
-        return weekly.rename(columns={"week": "date"})[["date", "product", "quantity", "price", "event"]]
+        weekly = pd.DataFrame({"quantity": g["quantity"].sum(min_count=1), "price": g["price"].mean(), "event": g["event"].max()}).reset_index()
+        weekly = weekly.rename(columns={"week": "date"})
+        return pd.DataFrame(weekly[["date", "product", "quantity", "price", "event"]])
 
     def prepare(self, df: pd.DataFrame) -> pd.DataFrame:
         report = self.check(df)
@@ -88,26 +88,25 @@ class DataLoader:
 
         # Полная недельная сетка: отсутствующая неделя — это пропуск, а не ноль.
         weeks_list = pd.date_range(df["date"].min(), df["date"].max(), freq="7D")
-        if not df["date"].isin(weeks_list).all():
+        if not bool(df["date"].isin(weeks_list.tolist()).all()):
             raise ValueError("Даты должны отстоять друг от друга на число дней, кратное 7.")
-        index = pd.MultiIndex.from_product([sorted(df["product"].unique()), weeks_list],
-                                           names=["product", "date"])
+        index = pd.MultiIndex.from_product([sorted(df["product"].unique()), weeks_list], names=["product", "date"])
         df = df.set_index(["product", "date"]).reindex(index).reset_index()
         df["event"] = df.groupby("date")["event"].transform("max").fillna(0).astype(int)
         # Заполнение цен только вперёд: никакой информации из будущего.
         df["price"] = df.groupby("product")["price"].ffill()
-        return df[["date", "product", "quantity", "price", "event"]]
+        return pd.DataFrame(df[["date", "product", "quantity", "price", "event"]])
 
     def products(self, df: pd.DataFrame) -> list[Product]:
         """Строит сущности Product и Sale из подготовленной таблицы."""
         result = []
         for code, g in df.groupby("product"):
             sales = tuple(
-                Sale(code, r.date,
-                      None if pd.isna(r.quantity) else float(r.quantity),
-                      None if pd.isna(r.price) else float(r.price), int(r.event))
-                for r in g.itertuples())
-            result.append(Product(code, sales))
+                Sale(str(code), date,
+                    None if pd.isna(quantity) else float(quantity),
+                    None if pd.isna(price) else float(price), int(event))
+                for date, quantity, price, event in zip(g["date"], g["quantity"], g["price"], g["event"]))
+            result.append(Product(str(code), sales))
         return result
 
     def load(self, source) -> list[Product]:
@@ -117,20 +116,20 @@ class DataLoader:
     def to_frame(self, products: list[Product]) -> pd.DataFrame:
         """Таблица для моделей машинного обучения, построенная из сущностей Product/Sale."""
         rows = [(v.date, v.product_code,
-                   np.nan if v.quantity is None else v.quantity,
-                   np.nan if v.price is None else v.price, v.event)
-                  for p in products for v in p.sales]
+                np.nan if v.quantity is None else v.quantity,
+                np.nan if v.price is None else v.price, v.event)
+                for p in products for v in p.sales]
         df = pd.DataFrame(rows, columns=["date", "product", "quantity", "price", "event"])
         return df.sort_values(["product", "date"]).reset_index(drop=True)
 
     def split(self, df: pd.DataFrame, test_weeks: int, training_weeks: int = 34):
         """Хронологическое разделение. Возвращает (обучение, тест).
         Обучение — не более `training_weeks` недель перед тестом (идеально 17–35 недель)."""
-        dates = np.sort(df["date"].unique())
+        dates = np.sort(np.asarray(df["date"].unique()))
         if len(dates) < test_weeks + MIN_TRAINING:
             raise ValueError("История слишком короткая: нужно не менее "
-                             f"{test_weeks + MIN_TRAINING} недель "
-                             f"(тест + минимум {MIN_TRAINING} недель обучения).")
+                            f"{test_weeks + MIN_TRAINING} недель "
+                            f"(тест + минимум {MIN_TRAINING} недель обучения).")
         test_start = dates[-test_weeks]
         train_start = dates[max(0, len(dates) - test_weeks - training_weeks)]
         train = df[(df["date"] >= train_start) & (df["date"] < test_start)]
