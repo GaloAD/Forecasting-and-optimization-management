@@ -1,0 +1,18 @@
+sequenceDiagram
+actor U as Пользователь
+participant I as Интерфейс Streamlit
+participant X as compare()
+participant P as ForecastService
+participant S as SimulationService
+participant E as Evaluation
+U->>I: Запустить симуляцию
+I->>X: данные, конфигурация
+loop для каждого метода
+X->>P: обучить и спрогнозировать (последовательные точки отсчёта)
+P-->>X: прогноз на 4 недели
+X->>S: выполнить
+S-->>X: журнал запасов
+X->>E: точность и показатели
+end
+X-->>I: Result
+I-->>U: таблицы и графики
